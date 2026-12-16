@@ -1,8 +1,7 @@
-<img width="917" height="638" alt="image" src="https://github.com/user-attachments/assets/08c6358c-e230-4056-915a-c19fe404374a" />
-
 # OCI Trace Panel & Agent (`vpst`)
 
 用于跨 VPS 节点与面板节点进行双向网络路径追踪（`nexttrace`）与周期性丢包/延迟统计（`mtr`）的诊断面板。
+<img width="917" height="638" alt="image" src="https://github.com/user-attachments/assets/08c6358c-e230-4056-915a-c19fe404374a" />
 
 ## 探测机制说明
 
