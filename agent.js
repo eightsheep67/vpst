@@ -33,8 +33,7 @@ app.post('/trace', (req, res) => {
   const ip = String(targetIp).trim();
 
   const args = [
-    '--tcp',
-    '--port', '443',
+    '--icmp',
     '--json',
     '-m', String(Math.min(Math.max(Number(maxHops) || 25, 5), 35)),
     '-q', String(Math.min(Math.max(Number(queries) || 2, 1), 5)),
@@ -71,7 +70,7 @@ app.post('/mtr', (req, res) => {
   const ip = String(targetIp).trim();
   const cycles = Math.min(Math.max(Number(count) || 6, 1), 30);
 
-  const args = ['-rwz', '-c', String(cycles), '--tcp', '-P', '443', ip];
+  const args = ['-rwz', '-c', String(cycles), ip];
   execFile('mtr', args, { timeout: 70000, maxBuffer: 5 * 1024 * 1024 }, (err, stdout, stderr) => {
     if (err && !stdout) {
       return res.status(500).json({ error: stderr || err.message });
