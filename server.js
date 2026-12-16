@@ -9,7 +9,7 @@ const app = express();
 app.use(express.json());
 app.use(express.static('public'));
 
-const PORT = process.env.PORT || 8080;
+const PORT = process.env.PORT || 8088;
 const TOKEN = process.env.TRACE_TOKEN || process.env.PANEL_TOKEN || 'oci-trace-secret';
 const PANEL_DIR = '/opt/oci-panel';
 const LOG_FILE = path.join(PANEL_DIR, 'logs', 'history.jsonl');
