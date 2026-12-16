@@ -33,7 +33,8 @@ app.post('/trace', (req, res) => {
   const ip = String(targetIp).trim();
 
   const args = [
-    '--icmp',
+    '--tcp',
+    '--port', '443',
     '--json',
     '-m', String(Math.min(Math.max(Number(maxHops) || 25, 5), 35)),
     '-q', String(Math.min(Math.max(Number(queries) || 2, 1), 5)),
