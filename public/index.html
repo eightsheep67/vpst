@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>双向线路检测面板 (TCP 443)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-6">
+  <div class="max-w-7xl mx-auto space-y-6">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+      <div>
+        <h1 class="text-xl font-bold text-white">双向路由面板（TCP 443 · NextTrace + MTR）</h1>
+        <p class="text-xs text-slate-400 mt-1">支持网页动态管理 VPS 节点，对比去程/返程延迟差、骨干网 ASN 路径、MTR 丢包率与抖动</p>
+      </div>
+      <div class="flex flex-wrap gap-3 items-end">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">去程探针（测探针 → 各 VPS:443）</label>
+          <select id="outboundProbeId" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+            <option value="">不测去程（仅测返程）</option>
+            <option value="local" selected>本机 (docker-lxc → 各 VPS:443)</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">返程目标节点（测 VPS → 目标:443）</label>
+          <div class="flex gap-1.5">
+            <input id="destIp" type="text" placeholder="自动获取中..." class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono w-44" />
+            <select id="presetDest" onchange="applyPreset()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-sm">
+              <option value="">我的公网 IP</option>
+              <option value="202.96.209.133">电信 · 上海</option>
+              <option value="202.106.0.20">联通 · 北京</option>
+              <option value="211.136.192.6">移动 · 广州</option>
+              <option value="1.1.1.1">Cloudflare</option>
+            </select>
+            <button type="button" onclick="fillMyIp()" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs px-2.5 py-2 rounded-lg cursor-pointer whitespace-nowrap">
+              重新获取
+            </button>
+          </div>
+        </div>
+
+        <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 pb-2 select-none cursor-pointer">
+          <input id="saveManualLog" type="checkbox" checked class="rounded border-slate-600 bg-slate-950" />
+          写入手动 Log
+        </label>
+
+        <div class="inline-flex items-center gap-3 pb-2 text-xs text-slate-300">
+          <label class="inline-flex items-center gap-1.5 select-none cursor-pointer">
+            <input id="toolNextTrace" type="checkbox" checked class="rounded border-slate-600 bg-slate-950" />
+            NextTrace
+          </label>
+          <label class="inline-flex items-center gap-1.5 select-none cursor-pointer">
+            <input id="toolMtr" type="checkbox" checked class="rounded border-slate-600 bg-slate-950" />
+            MTR
+          </label>
+        </div>
+
+        <div id="targetNodesBar" class="flex flex-wrap items-center gap-2.5 pb-2 text-xs text-slate-300">
+          <span class="text-slate-400">目标 VPS:</span>
+          <div id="targetNodesChecks" class="inline-flex flex-wrap items-center gap-2.5"></div>
+          <button type="button" onclick="toggleAllTargetNodes(true)" class="text-blue-400 hover:text-blue-300 cursor-pointer">全选</button>
+          <button type="button" onclick="toggleAllTargetNodes(false)" class="text-slate-400 hover:text-slate-200 cursor-pointer">清空</button>
+        </div>
+
+        <button id="runBtn" onclick="runBatch()" class="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg cursor-pointer">
+          开始双向检测
+        </button>
+      </div>
+    </div>
+
+    <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <span class="text-sm font-bold text-white">VPS 节点管理</span>
+          <span id="nodeManageStatus" class="ml-2 text-xs text-slate-400"></span>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-end gap-2.5 text-xs">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">别名（必填，如 hk-01）</label>
+          <input id="newNodeAlias" type="text" placeholder="例如 sanjose-01" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 w-36" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">VPS 公网 IP（必填）</label>
+          <input id="newNodeIp" type="text" placeholder="例如 1.2.3.4" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 font-mono w-40" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Agent 端口（默认 9001）</label>
+          <input id="newNodePort" type="number" min="1" max="65535" value="9001" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 font-mono w-24" />
+        </div>
+        <button type="button" onclick="addVpsNode()" class="bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-3.5 py-1.5 rounded-lg cursor-pointer">
+          添加 / 更新节点
+        </button>
+      </div>
+      <div id="nodeListChips" class="flex flex-wrap gap-2 pt-1 text-xs"></div>
+    </div>
+
+    <div class="bg-slate-900/90 border border-slate-800 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+      <div class="text-xs text-slate-300">
+        <span class="font-semibold text-white">自动探测与日志设置</span>
+        <span id="cfgStatus" class="ml-2 text-slate-400"></span>
+      </div>
+      <div class="flex flex-wrap items-center gap-3 text-xs">
+        <label class="flex items-center gap-1.5 text-slate-400">
+          自动间隔
+          <select id="cfgInterval" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200">
+            <option value="5">每 5 分钟</option>
+            <option value="10">每 10 分钟</option>
+            <option value="15">每 15 分钟</option>
+            <option value="30" selected>每 30 分钟</option>
+            <option value="60">每 1 小时</option>
+            <option value="120">每 2 小时</option>
+          </select>
+        </label>
+
+        <label class="flex items-center gap-1.5 text-slate-400">
+          保留天数
+          <input id="cfgRetentionDays" type="number" min="1" max="30" value="7" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200 font-mono w-16" />
+          <span>天</span>
+        </label>
+
+        <button type="button" onclick="saveScheduleConfig()" class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-3.5 py-1.5 rounded-lg cursor-pointer">
+          保存并应用
+        </button>
+      </div>
+    </div>
+
+    <div id="cardsGrid" class="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <div class="text-slate-500 text-sm col-span-2 text-center py-10 bg-slate-900/50 rounded-xl border border-slate-800/70">
+        先在上方添加 VPS 节点，然后点击“开始双向检测”进行即时探测
+      </div>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-bold text-white">历史趋势与 Log 对比（自动 vs 手动已分离）</h2>
+          <p id="retentionHint" class="text-xs text-slate-400 mt-0.5">自动探测与手动探测各自独立统计与绘图</p>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center">
+          <select id="trendMetric" onchange="renderAllHistory()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs">
+            <option value="return_rtt">返程终点延迟 (ms)</option>
+            <option value="outbound_rtt">去程终点延迟 (ms)</option>
+            <option value="return_loss">返程 MTR 丢包率 (%)</option>
+            <option value="outbound_loss">去程 MTR 丢包率 (%)</option>
+            <option value="return_stdev">返程 MTR 抖动 StDev (ms)</option>
+            <option value="outbound_stdev">去程 MTR 抖动 StDev (ms)</option>
+          </select>
+          <div class="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5 text-xs">
+            <button id="btn24h" onclick="setRange('24h')" class="px-3 py-1 rounded-md bg-blue-600 text-white cursor-pointer">近 24 小时</button>
+            <button id="btn7d" onclick="setRange('7d')" class="px-3 py-1 rounded-md text-slate-300 hover:text-white cursor-pointer">近 7 天</button>
+          </div>
+          <button onclick="loadHistory()" class="bg-slate-800 hover:bg-slate-700 text-xs px-3 py-1.5 rounded-lg cursor-pointer">刷新历史</button>
+          <button type="button" onclick="exportCurrentLogs()" class="bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs px-3 py-1.5 rounded-lg cursor-pointer" title="导出当前已加载的自动与手动探测记录">导出 Log</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
+        <div class="bg-slate-950/60 border border-indigo-500/25 rounded-xl p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-sm font-bold text-indigo-300">自动探测（定时任务 · Cron）</h3>
+              <p id="cronMeta" class="text-[11px] text-slate-400 mt-0.5">加载中...</p>
+            </div>
+            <span class="px-2 py-0.5 text-[11px] rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">定时基线</span>
+          </div>
+          <div class="h-60 bg-slate-950/80 border border-slate-800 rounded-lg p-2.5">
+            <canvas id="cronChart"></canvas>
+          </div>
+          <div class="overflow-x-auto max-h-56 overflow-y-auto border border-slate-800 rounded-lg">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead id="cronThead" class="bg-slate-950 text-slate-400 sticky top-0"></thead>
+              <tbody id="cronTableBody" class="divide-y divide-slate-800/70"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bg-slate-950/60 border border-emerald-500/25 rounded-xl p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-sm font-bold text-emerald-300">手动探测（网页触发 · Manual）</h3>
+              <p id="manualMeta" class="text-[11px] text-slate-400 mt-0.5">加载中...</p>
+            </div>
+            <span class="px-2 py-0.5 text-[11px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">人工测试</span>
+          </div>
+          <div class="h-60 bg-slate-950/80 border border-slate-800 rounded-lg p-2.5">
+            <canvas id="manualChart"></canvas>
+          </div>
+          <div class="overflow-x-auto max-h-56 overflow-y-auto border border-slate-800 rounded-lg">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead id="manualThead" class="bg-slate-950 text-slate-400 sticky top-0"></thead>
+              <tbody id="manualTableBody" class="divide-y divide-slate-800/70"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let detectedMyIp = '';
+    let currentRange = '24h';
+    let currentNodes = [];
+    let cronRecords = [];
+    let manualRecords = [];
+    let cronChart = null;
+    let manualChart = null;
+
+    const GREEN_MAX_MS = 160;
+    const YELLOW_MAX_MS = 300;
+    const PALETTE = ['#34d399', '#60a5fa', '#fbbf24', '#f87171', '#c084fc', '#22d3ee', '#fb923c', '#a3e635'];
+
+    function getNodeColor(idx) {
+      return PALETTE[idx % PALETTE.length];
+    }
+
+    function getActiveNodeIds() {
+      const fromConfig = currentNodes.map(n => n.id);
+      const fromRecords = [];
+      for (const r of [...cronRecords, ...manualRecords]) {
+        for (const item of (r.results || [])) {
+          const nid = item?.node?.id;
+          if (nid && !fromRecords.includes(nid)) fromRecords.push(nid);
+        }
+      }
+      return Array.from(new Set([...fromConfig, ...fromRecords]));
+    }
+
+    function renderNodeControls(nodes) {
+      const prevChecked = new Set(Array.from(document.querySelectorAll('.target-node-cb:checked')).map(el => el.value));
+      const hadAnyBefore = document.querySelectorAll('.target-node-cb').length > 0;
+
+      const sel = document.getElementById('outboundProbeId');
+      const prevProbe = sel.value;
+      sel.innerHTML = `
+        <option value="">不测去程（仅测返程）</option>
+        <option value="local">本机 (docker-lxc → 各 VPS:443)</option>
+      `;
+      nodes.forEach(n => {
+        const opt = document.createElement('option');
+        opt.value = n.id;
+        opt.textContent = `${n.name} (${n.ip})`;
+        sel.appendChild(opt);
+      });
+      if (prevProbe && Array.from(sel.options).some(o => o.value === prevProbe)) {
+        sel.value = prevProbe;
+      } else {
+        sel.value = 'local';
+      }
+
+      const box = document.getElementById('targetNodesChecks');
+      box.innerHTML = '';
+      if (!nodes.length) {
+        box.innerHTML = '<span class="text-slate-500">暂无节点</span>';
+      } else {
+        nodes.forEach(n => {
+          const lbl = document.createElement('label');
+          lbl.className = 'inline-flex items-center gap-1 select-none cursor-pointer bg-slate-950/80 border border-slate-700/80 rounded px-2 py-0.5';
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.className = 'target-node-cb rounded border-slate-600 bg-slate-950';
+          cb.value = n.id;
+          cb.checked = hadAnyBefore ? prevChecked.has(n.id) : true;
+          const span = document.createElement('span');
+          span.textContent = n.alias || n.id;
+          lbl.appendChild(cb);
+          lbl.appendChild(span);
+          box.appendChild(lbl);
+        });
+      }
+
+      const chips = document.getElementById('nodeListChips');
+      if (!nodes.length) {
+        chips.innerHTML = '<span class="text-slate-500">尚未添加 VPS 节点，请在上方输入别名与 IP 添加。</span>';
+      } else {
+        chips.innerHTML = nodes.map(n => `
+          <span class="inline-flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1">
+            <span class="font-medium text-slate-200">${n.alias || n.id}</span>
+            <span class="font-mono text-slate-400">${n.ip}:${n.agentPort || 9001}</span>
+            <button type="button" onclick="deleteVpsNode('${n.id}')" class="text-rose-400 hover:text-rose-300 ml-1 cursor-pointer" title="删除节点">×</button>
+          </span>
+        `).join('');
+      }
+      document.getElementById('nodeManageStatus').textContent = `当前共 ${nodes.length} 个节点`;
+    }
+
+    async function addVpsNode() {
+      const alias = document.getElementById('newNodeAlias').value.trim();
+      const ip = document.getElementById('newNodeIp').value.trim();
+      const agentPort = Number(document.getElementById('newNodePort').value) || 9001;
+      const statusEl = document.getElementById('nodeManageStatus');
+      try {
+        const res = await fetch('/api/nodes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ alias, ip, agentPort })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          statusEl.textContent = `添加失败：${data.error || res.status}`;
+          return;
+        }
+        currentNodes = data.nodes || [];
+        renderNodeControls(currentNodes);
+        renderAllHistory();
+        document.getElementById('newNodeAlias').value = '';
+        document.getElementById('newNodeIp').value = '';
+        statusEl.textContent = `已保存节点 ${data.node?.alias || ip}（当前共 ${currentNodes.length} 个）`;
+      } catch (e) {
+        statusEl.textContent = `添加异常：${e.message}`;
+      }
+    }
+
+    async function deleteVpsNode(id) {
+      if (!confirm(`确定删除节点 ${id} 吗？`)) return;
+      const statusEl = document.getElementById('nodeManageStatus');
+      try {
+        const res = await fetch(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          statusEl.textContent = `删除失败：${data.error || res.status}`;
+          return;
+        }
+        currentNodes = data.nodes || [];
+        renderNodeControls(currentNodes);
+        renderAllHistory();
+        statusEl.textContent = `已删除节点 ${id}（当前共 ${currentNodes.length} 个）`;
+      } catch (e) {
+        statusEl.textContent = `删除异常：${e.message}`;
+      }
+    }
+
+    function applyPreset() {
+      const val = document.getElementById('presetDest').value;
+      if (val) {
+        document.getElementById('destIp').value = val;
+      } else if (detectedMyIp) {
+        document.getElementById('destIp').value = detectedMyIp;
+      }
+    }
+
+    async function fillMyIp() {
+      const input = document.getElementById('destIp');
+      const oldVal = input.value;
+      input.value = '自动获取中...';
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const res = await fetch('/api/my-ip', { signal: controller.signal });
+        const data = await res.json();
+        if (data.ok && data.ip) {
+          detectedMyIp = data.ip;
+          input.value = data.ip;
+          document.getElementById('presetDest').value = '';
+          return;
+        }
+      } catch {} finally {
+        clearTimeout(timer);
+      }
+      if (input.value === '自动获取中...') {
+        input.value = oldVal === '自动获取中...' ? '' : oldVal;
+      }
+    }
+
+    async function loadConfig() {
+      try {
+        const res = await fetch('/api/config');
+        const data = await res.json();
+        if (data.ok && data.config) {
+          document.getElementById('cfgInterval').value = String(data.config.intervalMinutes);
+          document.getElementById('cfgRetentionDays').value = String(data.config.retentionDays);
+          document.getElementById('cfgStatus').textContent =
+            `当前：每 ${data.config.intervalMinutes} 分钟自动探测（含 MTR）· 保存 ${data.config.retentionDays} 天后自动清理`;
+          document.getElementById('retentionHint').textContent =
+            `保留最近 ${data.config.retentionDays} 天日志（保存时自动清理超期记录），自动探测与手动探测各自独立统计与绘图`;
+        }
+      } catch {}
+    }
+
+    async function saveScheduleConfig() {
+      const intervalMinutes = Number(document.getElementById('cfgInterval').value);
+      const retentionDays = Number(document.getElementById('cfgRetentionDays').value);
+      const statusEl = document.getElementById('cfgStatus');
+      statusEl.textContent = '正在保存并更新定时任务...';
+      try {
+        const res = await fetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ intervalMinutes, retentionDays })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          await loadConfig();
+          await loadHistory();
+          statusEl.textContent += ' · 已生效';
+        } else {
+          statusEl.textContent = `保存失败：${data.error}`;
+        }
+      } catch (e) {
+        statusEl.textContent = `保存失败：${e.message}`;
+      }
+    }
+
+    async function initNodes() {
+      try {
+        const res = await fetch('/api/nodes');
+        const data = await res.json();
+        currentNodes = data.nodes || [];
+      } catch {
+        currentNodes = [];
+      }
+      renderNodeControls(currentNodes);
+      void loadConfig();
+      void loadHistory();
+      void fillMyIp();
+    }
+
+    function toggleAllTargetNodes(checked) {
+      document.querySelectorAll('.target-node-cb').forEach(el => {
+        el.checked = checked;
+      });
+    }
+
+    function rttBadge(ms) {
+      if (ms === null || ms === undefined) return '<span class="text-slate-500">无数据</span>';
+      const cls = ms <= GREEN_MAX_MS ? 'text-emerald-400' : ms <= YELLOW_MAX_MS ? 'text-amber-300' : 'text-rose-400';
+      return `<span class="font-mono font-bold ${cls}">${ms} ms</span>`;
+    }
+
+    function renderMtrBadge(mtrObj) {
+      if (!mtrObj) return '';
+      if (mtrObj.skipped) {
+        return `<span class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">MTR：已跳过</span>`;
+      }
+      if (!mtrObj.ok || !mtrObj.data) {
+        return `<div class="text-[11px] text-slate-500 bg-slate-900/80 px-2.5 py-1.5 rounded border border-slate-800/80">
+          MTR：不可用（${mtrObj.error || '未返回'}）
+        </div>`;
+      }
+      const d = mtrObj.data;
+      const lossCls = d.lossPct === 0 ? 'text-emerald-400' : 'text-rose-400';
+      const jitterCls = d.stdevMs < 15 ? 'text-cyan-300' : d.stdevMs < 40 ? 'text-amber-300' : 'text-rose-400';
+      return `
+        <div class="text-[11px] text-slate-300 bg-slate-900/90 px-2.5 py-1.5 rounded border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <span>MTR 丢包：<strong class="font-mono ${lossCls}">${d.lossPct}%</strong></span>
+          <span>抖动 StDev：<strong class="font-mono ${jitterCls}">${d.stdevMs} ms</strong></span>
+          <span class="text-slate-400 font-mono">均 ${d.avgMs} / 最差 ${d.worstMs} ms</span>
+        </div>`;
+    }
+
+    function renderDirBlock(title, dirObj, mtrObj) {
+      if (!dirObj || !dirObj.ok) {
+        return `
+          <div class="p-3 rounded-lg bg-slate-950/80 border border-slate-800 text-xs space-y-2">
+            <div class="text-slate-400 font-medium">${title}</div>
+            <div class="text-slate-500">${dirObj?.error || '未探测'}</div>
+            ${renderMtrBadge(mtrObj)}
+          </div>`;
+      }
+      const s = dirObj.summary;
+      const tagsHtml = (s.highlights || []).map(t =>
+        `<span class="px-2 py-0.5 text-[11px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">${t}</span>`
+      ).join(' ');
+
+      const jumpText = s.maxJump?.hop
+        ? `第 ${s.maxJump.hop} 跳 (+${s.maxJump.delta} ms)`
+        : '无明显单跳突增';
+
+      const rows = (s.hops || []).map(h => `
+        <tr class="border-t border-slate-800/70 text-[11px]">
+          <td class="py-1.5 px-2 font-mono text-slate-500">${h.hop}</td>
+          <td class="py-1.5 px-2 font-mono text-slate-200">${h.ip}</td>
+          <td class="py-1.5 px-2 text-cyan-300">${h.asnText}</td>
+          <td class="py-1.5 px-2 text-slate-400 truncate max-w-[180px]" title="${h.geo}">${h.geo}</td>
+          <td class="py-1.5 px-2 font-mono text-right ${h.rttMs ? 'text-slate-200' : 'text-rose-400'}">${h.rttMs !== null ? h.rttMs + ' ms' : '*'}</td>
+        </tr>
+      `).join('');
+
+      const detailId = 'detail_' + Math.random().toString(36).slice(2, 8);
+
+      return `
+        <div class="p-3.5 rounded-lg bg-slate-950/90 border border-slate-800 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-slate-300">${title}</span>
+            <div class="text-xs">终点延迟：${rttBadge(s.finalRtt)} <span class="text-slate-500 ml-1">(${s.totalHops} 跳)</span></div>
+          </div>
+
+          <div class="flex flex-wrap gap-1.5">${tagsHtml || '<span class="text-[11px] text-slate-500">常规骨干网</span>'}</div>
+
+          <div class="text-[11px] text-slate-300 bg-slate-900 px-2.5 py-1.5 rounded border border-slate-800/80 break-all">
+            <span class="text-slate-500">路径链路：</span>${s.pathChain}
+          </div>
+
+          ${renderMtrBadge(mtrObj)}
+
+          <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-400">
+            <div>最大跳变：<span class="text-amber-300 font-mono">${jumpText}</span></div>
+            <div>超时跳数：<span class="${s.timeoutHops > 3 ? 'text-rose-400' : 'text-slate-300'} font-mono">${s.timeoutHops} 跳</span></div>
+          </div>
+
+          ${(s.hops || []).length ? `
+            <button onclick="document.getElementById('${detailId}').classList.toggle('hidden')" class="text-[11px] text-blue-400 hover:underline cursor-pointer">
+              展开/收起逐跳明细
+            </button>
+            <div id="${detailId}" class="hidden overflow-x-auto border border-slate-800 rounded">
+              <table class="w-full text-left border-collapse">
+                <thead class="bg-slate-900 text-slate-400 text-[10px] sticky top-0">
+                  <tr>
+                    <th class="py-1 px-2">#</th>
+                    <th class="py-1 px-2">IP</th>
+                    <th class="py-1 px-2">骨干/ASN</th>
+                    <th class="py-1 px-2">归属地</th>
+                    <th class="py-1 px-2 text-right">443 RTT</th>
+                  </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>` : ''}
+        </div>`;
+    }
+
+    function renderSnapshotCards(data) {
+      const grid = document.getElementById('cardsGrid');
+      const destIp = data.destIp || '';
+      const results = data.results || [];
+      if (!results.length) {
+        grid.innerHTML = `<div class="text-slate-500 text-sm col-span-2 text-center py-10 bg-slate-900/50 rounded-xl border border-slate-800/70">暂无探测节点结果，请先添加 VPS 节点</div>`;
+        return;
+      }
+      grid.innerHTML = results.map(item => {
+        const outMs = item.outbound?.ok ? item.outbound.summary?.finalRtt : null;
+        const retMs = item.returnTrace?.ok ? item.returnTrace.summary?.finalRtt : null;
+        const diff = (typeof outMs === 'number' && typeof retMs === 'number' && !item.outbound.summary?.self)
+          ? Math.abs(outMs - retMs).toFixed(1)
+          : null;
+
+        return `
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <div>
+                <div class="font-bold text-white">${item.node.name}</div>
+                <div class="text-xs font-mono text-slate-400">${item.node.ip}</div>
+              </div>
+              <div class="text-right text-xs">
+                ${diff !== null ? `<span class="px-2 py-0.5 rounded ${Number(diff) > 30 ? 'bg-amber-500/15 text-amber-300' : 'bg-slate-800 text-slate-300'}">往返差 ${diff} ms</span>` : ''}
+              </div>
+            </div>
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+              ${renderDirBlock(`去程（${item.probeName || '探针'} → 本节点:443）`, item.outbound, item.outboundMtr)}
+              ${renderDirBlock(`返程（本节点 → ${destIp}:443）`, item.returnTrace, item.returnMtr)}
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    async function runBatch() {
+      const btn = document.getElementById('runBtn');
+      const grid = document.getElementById('cardsGrid');
+      const destIp = document.getElementById('destIp').value.trim();
+      const outboundProbeId = document.getElementById('outboundProbeId').value;
+      const saveLog = document.getElementById('saveManualLog').checked;
+
+      const selectedNodeIds = Array.from(document.querySelectorAll('.target-node-cb:checked')).map(el => el.value);
+      if (selectedNodeIds.length === 0) {
+        alert('请先添加并勾选至少一个目标 VPS 节点');
+        return;
+      }
+
+      const useNextTrace = document.getElementById('toolNextTrace').checked;
+      const useMtr = document.getElementById('toolMtr').checked;
+
+      if (!useNextTrace && !useMtr) {
+        alert('请至少勾选 NextTrace 或 MTR 其中一项');
+        return;
+      }
+
+      if (!destIp || destIp === '自动获取中...') {
+        alert('请等待公网 IP 获取完成或手动输入目标 IP');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = '探测中...';
+      const activeLabels = [useNextTrace ? 'NextTrace' : null, useMtr ? 'MTR' : null].filter(Boolean).join(' + ');
+      grid.innerHTML = `<div class="text-slate-400 text-sm col-span-2 text-center py-12 animate-pulse">正在串行执行 ${activeLabels} 探测，请稍候...</div>`;
+
+      try {
+        const res = await fetch('/api/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            destIp,
+            outboundProbeId,
+            saveLog,
+            nodeIds: selectedNodeIds,
+            tools: { nexttrace: useNextTrace, mtr: useMtr }
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          grid.innerHTML = `<div class="text-rose-400 text-sm col-span-2 text-center py-10">探测失败：${data.error || res.status}</div>`;
+        } else {
+          renderSnapshotCards(data);
+          if (saveLog) await loadHistory();
+        }
+      } catch (e) {
+        grid.innerHTML = `<div class="text-rose-400 text-sm col-span-2 text-center py-10">请求失败：${e.message}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '开始双向检测';
+      }
+    }
+
+    function setRange(r) {
+      currentRange = r;
+      document.getElementById('btn24h').className = r === '24h'
+        ? 'px-3 py-1 rounded-md bg-blue-600 text-white cursor-pointer'
+        : 'px-3 py-1 rounded-md text-slate-300 hover:text-white cursor-pointer';
+      document.getElementById('btn7d').className = r === '7d'
+        ? 'px-3 py-1 rounded-md bg-blue-600 text-white cursor-pointer'
+        : 'px-3 py-1 rounded-md text-slate-300 hover:text-white cursor-pointer';
+      loadHistory();
+    }
+
+    async function loadHistory() {
+      try {
+        const [cronRes, manualRes] = await Promise.all([
+          fetch(`/api/history?range=${currentRange}&source=cron`),
+          fetch(`/api/history?range=${currentRange}&source=manual`)
+        ]);
+        const [cronData, manualData] = await Promise.all([cronRes.json(), manualRes.json()]);
+        cronRecords = cronData.records || [];
+        manualRecords = manualData.records || [];
+        renderAllHistory();
+      } catch (e) {
+        document.getElementById('cronMeta').textContent = `加载失败：${e.message}`;
+        document.getElementById('manualMeta').textContent = `加载失败：${e.message}`;
+      }
+    }
+
+    function extractMetricValue(item, metric) {
+      if (!item) return null;
+      if (metric === 'outbound_rtt') return item.outbound?.ok ? item.outbound.summary?.finalRtt : null;
+      if (metric === 'return_rtt') return item.returnTrace?.ok ? item.returnTrace.summary?.finalRtt : null;
+      if (metric === 'outbound_loss') return item.outboundMtr?.ok ? item.outboundMtr.data?.lossPct : null;
+      if (metric === 'return_loss') return item.returnMtr?.ok ? item.returnMtr.data?.lossPct : null;
+      if (metric === 'outbound_stdev') return item.outboundMtr?.ok ? item.outboundMtr.data?.stdevMs : null;
+      if (metric === 'return_stdev') return item.returnMtr?.ok ? item.returnMtr.data?.stdevMs : null;
+      return null;
+    }
+
+    function buildChart(canvasId, existingChart, records, metric, nodeIds) {
+      const labels = records.map(r => {
+        const d = new Date(r.timestamp);
+        return currentRange === '24h'
+          ? d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+          : `${d.getMonth() + 1}/${d.getDate()} ${d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })}`;
+      });
+
+      const unit = metric.endsWith('_loss') ? ' %' : ' ms';
+      const datasets = nodeIds.map((nid, idx) => {
+        const color = getNodeColor(idx);
+        return {
+          label: nid,
+          data: records.map(r => extractMetricValue((r.results || []).find(x => x.node?.id === nid), metric)),
+          borderColor: color,
+          backgroundColor: color,
+          tension: 0.25,
+          spanGaps: true,
+          pointRadius: 2.5
+        };
+      });
+
+      if (existingChart) existingChart.destroy();
+      const ctx = document.getElementById(canvasId).getContext('2d');
+      return new Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#cbd5e1', boxWidth: 10, font: { size: 11 } } }
+          },
+          scales: {
+            x: { ticks: { color: '#94a3b8', maxTicksLimit: 8, font: { size: 10 } }, grid: { color: '#1e293b' } },
+            y: { ticks: { color: '#94a3b8', callback: v => v + unit, font: { size: 10 } }, grid: { color: '#1e293b' } }
+          }
+        }
+      });
+    }
+
+    async function deleteHistoryRecord(sourceType, realIndex) {
+      const list = sourceType === 'cron' ? cronRecords : manualRecords;
+      const rec = Array.isArray(list) ? list[realIndex] : null;
+      if (!rec) return;
+      if (!confirm('确定删除这条探测记录吗？')) return;
+      try {
+        const res = await fetch('/api/history/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: rec.id || '',
+            timestamp: rec.timestamp || '',
+            source: rec.source || '',
+            destIp: rec.destIp || ''
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          alert('删除失败：' + (data.error || res.status));
+          return;
+        }
+        await loadHistory();
+      } catch (err) {
+        alert('删除请求异常：' + err.message);
+      }
+    }
+
+    const fmtRttHtml = (val) => {
+      if (val === '-' || val === undefined || val === null || val === '') {
+        return '<span class="text-slate-400">-</span>';
+      }
+      const num = Number(val);
+      if (Number.isNaN(num)) {
+        return '<span class="text-slate-200">' + val + '</span>';
+      }
+      let cls = 'text-rose-400 font-semibold';
+      if (num <= GREEN_MAX_MS) {
+        cls = 'text-emerald-400';
+      } else if (num <= YELLOW_MAX_MS) {
+        cls = 'text-amber-300';
+      }
+      return '<span class="' + cls + '">' + val + '</span>';
+    };
+
+    function renderThead(theadId, sourceType, nodeIds) {
+      const thead = document.getElementById(theadId);
+      const firstCol = sourceType === 'cron' ? '返程目标' : '探针 / 目标';
+      const nodeCols = nodeIds.map(nid =>
+        `<th class="py-2 px-2.5 whitespace-nowrap" title="返程(目标→VPS) / 去程(VPS→目标) 及返程丢包率">${nid} 返/去</th>`
+      ).join('');
+      thead.innerHTML = `<tr>
+        <th class="py-2 px-2.5 whitespace-nowrap">时间</th>
+        <th class="py-2 px-2.5 whitespace-nowrap">${firstCol}</th>
+        ${nodeCols}
+        <th class="py-2 px-2.5 text-right whitespace-nowrap">操作</th>
+      </tr>`;
+    }
+
+    function renderTable(tbodyId, theadId, records, sourceType, onPick, nodeIds) {
+      renderThead(theadId, sourceType, nodeIds);
+      const tbody = document.getElementById(tbodyId);
+      const colSpan = 3 + nodeIds.length;
+      const reversed = [...records].reverse();
+      if (!reversed.length) {
+        tbody.innerHTML = `<tr><td colspan="${colSpan}" class="py-5 text-center text-slate-500">暂无记录</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = reversed.map((r, idx) => {
+        const realIndex = records.length - 1 - idx;
+        const tStr = new Date(r.timestamp).toLocaleString('zh-CN', { hour12: false });
+        const targetCol = sourceType === 'cron'
+          ? '<span class="font-mono text-cyan-300">' + (r.destIp || '-') + '</span>'
+          : '<span class="text-slate-300">' + (r.probeName || '本机') + '</span> <span class="text-slate-500">→</span> <span class="font-mono text-cyan-300">' + (r.destIp || '-') + '</span>';
+        const nodeCells = nodeIds.map(nid => {
+          const item = (r.results || []).find(x => x && x.node && x.node.id === nid);
+          if (!item) {
+            return '<td class="py-1.5 px-2.5 font-mono text-slate-500 whitespace-nowrap">-</td>';
+          }
+          const rawLossPct = (item.returnMtr && item.returnMtr.ok && item.returnMtr.data && item.returnMtr.data.lossPct !== undefined)
+            ? Number(item.returnMtr.data.lossPct)
+            : null;
+          const hasValidLoss = (rawLossPct !== null && !Number.isNaN(rawLossPct));
+          const loss = hasValidLoss ? (rawLossPct + '%') : '-';
+          let lossHtml = '<span class="text-slate-400">(' + loss + ')</span>';
+          if (hasValidLoss) {
+            if (rawLossPct > 0) {
+              lossHtml = '<span class="text-rose-400 font-bold">(' + loss + ')</span>';
+            } else {
+              lossHtml = '<span class="text-emerald-400 font-semibold">(' + loss + ')</span>';
+            }
+          }
+          const retRtt = (item.returnTrace && item.returnTrace.summary && item.returnTrace.summary.finalRtt !== undefined)
+            ? item.returnTrace.summary.finalRtt
+            : '-';
+          const outRtt = (item.outbound && item.outbound.summary && item.outbound.summary.finalRtt !== undefined)
+            ? item.outbound.summary.finalRtt
+            : '-';
+          const cellHtml = fmtRttHtml(retRtt) + ' <span class="text-slate-500">/</span> ' + fmtRttHtml(outRtt) + ' ' + lossHtml;
+          const tip = nid + ' | 返程 ' + retRtt + 'ms / 去程 ' + outRtt + 'ms / 返程丢包 ' + loss;
+          return '<td class="py-1.5 px-2.5 font-mono text-slate-200 whitespace-nowrap" title="' + tip + '">' + cellHtml + '</td>';
+        }).join('');
+        const btns = '<button type="button" onclick="' + onPick + '(' + realIndex + ')" class="text-blue-400 hover:underline cursor-pointer">查看</button>'
+          + '<button type="button" onclick="deleteHistoryRecord(\x27' + sourceType + '\x27, ' + realIndex + ')" class="ml-2 text-rose-400 hover:underline cursor-pointer">删除</button>';
+        return '<tr class="hover:bg-slate-800/40">'
+          + '<td class="py-1.5 px-2.5 font-mono text-slate-300 whitespace-nowrap">' + tStr + '</td>'
+          + '<td class="py-1.5 px-2.5 whitespace-nowrap">' + targetCol + '</td>'
+          + nodeCells
+          + '<td class="py-1.5 px-2.5 text-right whitespace-nowrap">' + btns + '</td>'
+          + '</tr>';
+      }).join('');
+    }
+
+    function renderAllHistory() {
+      const metric = document.getElementById('trendMetric').value;
+      const rangeLabel = currentRange === '24h' ? '近 24 小时' : '近 7 天';
+      const nodeIds = getActiveNodeIds();
+
+      document.getElementById('cronMeta').textContent = `${rangeLabel} · 共 ${cronRecords.length} 条自动记录`;
+      document.getElementById('manualMeta').textContent = `${rangeLabel} · 共 ${manualRecords.length} 条手动记录`;
+
+      cronChart = buildChart('cronChart', cronChart, cronRecords, metric, nodeIds);
+      manualChart = buildChart('manualChart', manualChart, manualRecords, metric, nodeIds);
+
+      renderTable('cronTableBody', 'cronThead', cronRecords, 'cron', 'pickCronItem', nodeIds);
+      renderTable('manualTableBody', 'manualThead', manualRecords, 'manual', 'pickManualItem', nodeIds);
+    }
+
+    function pickCronItem(index) {
+      const rec = cronRecords[index];
+      if (!rec) return;
+      renderSnapshotCards(rec);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function pickManualItem(index) {
+      const rec = manualRecords[index];
+      if (!rec) return;
+      renderSnapshotCards(rec);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function exportCurrentLogs() {
+      const cronList = Array.isArray(cronRecords) ? cronRecords : [];
+      const manualList = Array.isArray(manualRecords) ? manualRecords : [];
+      const rangeTag = typeof currentRange === 'string' ? currentRange : 'current';
+
+      const fmtItem = (r, idx, typeLabel) => {
+        const t = r.timestamp ? new Date(r.timestamp).toLocaleString('zh-CN', { hour12: false }) : ('#' + idx);
+        const dest = r.destIp || '-';
+        const probe = r.probeName || '本机';
+        const nodes = Array.isArray(r.results) ? r.results.map(x => {
+          const nid = (x && x.node && x.node.id) || 'unknown';
+          const outRtt = x && x.outbound && x.outbound.summary ? x.outbound.summary.finalRtt : '-';
+          const retRtt = x && x.returnTrace && x.returnTrace.summary ? x.returnTrace.summary.finalRtt : '-';
+          const outLoss = (x && x.outboundMtr && x.outboundMtr.ok && x.outboundMtr.data) ? (x.outboundMtr.data.lossPct + '%') : '-';
+          const retLoss = (x && x.returnMtr && x.returnMtr.ok && x.returnMtr.data) ? (x.returnMtr.data.lossPct + '%') : '-';
+          return `  - ${nid}: 去程=${outRtt}ms(丢${outLoss}) 返程=${retRtt}ms(丢${retLoss})`;
+        }).join('\n') : '  - 无节点明细';
+        return `[${typeLabel}] ${t} | 探针:${probe} -> 目标:${dest}\n${nodes}`;
+      };
+
+      const lines = [
+        `OCI Trace Panel 日志导出`,
+        `时间范围: ${rangeTag} | 导出时间: ${new Date().toLocaleString('zh-CN', { hour12: false })}`,
+        `自动记录数: ${cronList.length} | 手动记录数: ${manualList.length}`,
+        `========================================`,
+        ...cronList.map((r, i) => fmtItem(r, i, 'CRON')),
+        ...manualList.map((r, i) => fmtItem(r, i, 'MANUAL')),
+        `========================================`,
+        ...cronList.map(r => JSON.stringify(r)),
+        ...manualList.map(r => JSON.stringify(r))
+      ];
+
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      a.href = url;
+      a.download = `oci-panel-log-${rangeTag}-${stamp}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    initNodes();
+  </script>
+</body>
+</html>
