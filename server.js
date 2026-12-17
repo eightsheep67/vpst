@@ -131,7 +131,6 @@ function sanitizeConfig(raw) {
   return { retentionDays, intervalMinutes, probeId, destIp };
 }
 
-
 let autoProbeTimer = null;
 let autoProbeRunning = false;
 
@@ -271,7 +270,7 @@ function parseMtrOutput(stdout, targetIp) {
 }
 
 async function queryLocalMtr(targetIp, count = 6) {
-  const args = ['-rwz', '-c', String(count), '--tcp', '-P', '443', targetIp];
+  const args = ['-rwz', '-c', String(count), targetIp];
   const { stdout } = await execFileAsync('mtr', args, { timeout: 65000, maxBuffer: 5 * 1024 * 1024 });
   return parseMtrOutput(stdout, targetIp);
 }
@@ -298,7 +297,7 @@ async function queryAgentMtr(agentUrl, targetIp, count = 6) {
   }
 }
 
-function parseRouteSummary(raw) {
+function parseRouteSummary(raw, targetIp = '') {
   const rawHops = raw?.Hops || raw?.hops || [];
   const hops = [];
   const asnOrder = [];
@@ -331,8 +330,12 @@ function parseRouteSummary(raw) {
     });
   });
 
-  const validRtts = hops.map(h => h.rttMs).filter(v => typeof v === 'number');
-  const finalRtt = validRtts.length ? validRtts[validRtts.length - 1] : null;
+  const cleanTarget = String(targetIp || '').trim();
+  const targetHop = cleanTarget
+    ? [...hops].reverse().find(h => h.ip === cleanTarget && typeof h.rttMs === 'number')
+    : null;
+  const reachedTarget = Boolean(targetHop);
+  const finalRtt = targetHop ? targetHop.rttMs : null;
   const timeoutHops = hops.filter(h => h.ip === '*').length;
 
   let maxJump = { hop: null, delta: 0 };
@@ -353,13 +356,17 @@ function parseRouteSummary(raw) {
   if (asnOrder.includes('4837')) highlights.push('4837 骨干');
   if (asnOrder.includes('9808')) highlights.push('CMI 骨干');
 
+  const baseChain = asnOrder.map(a => ASN_MAP[a] || `AS${a}`).join(' → ') || '无有效 ASN 链路';
+  const pathChain = cleanTarget && !reachedTarget ? `${baseChain} (未达目标)` : baseChain;
+
   return {
     totalHops: hops.length,
+    reachedTarget,
     finalRtt,
     timeoutHops,
     maxJump,
     highlights,
-    pathChain: asnOrder.map(a => ASN_MAP[a] || `AS${a}`).join(' → ') || '无有效 ASN 链路',
+    pathChain,
     hops
   };
 }
@@ -375,7 +382,7 @@ async function queryAgent(agentUrl, targetIp) {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return parseRouteSummary(data.raw);
+  return parseRouteSummary(data.raw, targetIp);
 }
 
 async function queryLocalNextTrace(targetIp) {
@@ -384,7 +391,7 @@ async function queryLocalNextTrace(targetIp) {
   const jsonStart = stdout.indexOf('{');
   if (jsonStart === -1) throw new Error('本机 nexttrace 未返回有效 JSON');
   const parsed = JSON.parse(stdout.slice(jsonStart));
-  return parseRouteSummary(parsed);
+  return parseRouteSummary(parsed, targetIp);
 }
 
 async function runBidirectionalTrace({ destIp = '202.96.209.133', outboundProbeId = '', source = 'manual', tools = {}, nodeIds = [] }) {
@@ -418,6 +425,7 @@ async function runBidirectionalTrace({ destIp = '202.96.209.133', outboundProbeI
                 : (probeNode.id === node.id
                     ? Promise.resolve({
                         self: true,
+                        reachedTarget: true,
                         finalRtt: 0.2,
                         totalHops: 1,
                         timeoutHops: 0,
