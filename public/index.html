@@ -11,8 +11,8 @@
   <div class="max-w-7xl mx-auto space-y-6">
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
       <div>
-        <h1 class="text-xl font-bold text-white">双向路由面板（TCP 443 · NextTrace + MTR）</h1>
-        <p class="text-xs text-slate-400 mt-1">支持网页动态管理 VPS 节点，对比去程/返程延迟差、骨干网 ASN 路径、MTR 丢包率与抖动</p>
+        <h1 class="text-xl font-bold text-white">双向路由面板（NextTrace 路径 + MTR 延迟）</h1>
+        <p class="text-xs text-slate-400 mt-1">延迟与丢包以 MTR（ICMP）为准，路由跳数与 ASN 路径由 NextTrace（TCP 443）展示</p>
       </div>
       <div class="flex flex-wrap gap-3 items-end">
         <div>
@@ -24,7 +24,7 @@
         </div>
 
         <div>
-          <label class="block text-[11px] text-slate-400 mb-1">返程目标节点（测 VPS → 目标:443）</label>
+          <label class="block text-[11px] text-slate-400 mb-1">返程目标节点（测 VPS → 目标）</label>
           <div class="flex gap-1.5">
             <input id="destIp" type="text" placeholder="自动获取中..." class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono w-44" />
             <select id="presetDest" onchange="applyPreset()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-sm">
@@ -136,12 +136,12 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 class="text-base font-bold text-white">历史趋势与 Log 对比（自动 vs 手动已分离）</h2>
-          <p id="retentionHint" class="text-xs text-slate-400 mt-0.5">自动探测与手动探测各自独立统计与绘图</p>
+          <p id="retentionHint" class="text-xs text-slate-400 mt-0.5">自动探测与手动探测各自独立统计与绘图（延迟默认取 MTR 均值）</p>
         </div>
         <div class="flex flex-wrap gap-2 items-center">
           <select id="trendMetric" onchange="renderAllHistory()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs">
-            <option value="return_rtt">返程终点延迟 (ms)</option>
-            <option value="outbound_rtt">去程终点延迟 (ms)</option>
+            <option value="return_rtt">返程 MTR 均延迟 (ms)</option>
+            <option value="outbound_rtt">去程 MTR 均延迟 (ms)</option>
             <option value="return_loss">返程 MTR 丢包率 (%)</option>
             <option value="outbound_loss">去程 MTR 丢包率 (%)</option>
             <option value="return_stdev">返程 MTR 抖动 StDev (ms)</option>
@@ -213,6 +213,17 @@
 
     function getNodeColor(idx) {
       return PALETTE[idx % PALETTE.length];
+    }
+
+    // 统一延迟口径：优先使用 MTR avgMs；若无 MTR 则回退 NextTrace finalRtt
+    function getPrimaryLatencyMs(traceObj, mtrObj) {
+      if (mtrObj && mtrObj.ok && mtrObj.data && typeof mtrObj.data.avgMs === 'number' && Number.isFinite(mtrObj.data.avgMs)) {
+        return { ms: mtrObj.data.avgMs, source: 'MTR' };
+      }
+      if (traceObj && traceObj.ok && traceObj.summary && typeof traceObj.summary.finalRtt === 'number' && Number.isFinite(traceObj.summary.finalRtt)) {
+        return { ms: traceObj.summary.finalRtt, source: 'Trace' };
+      }
+      return { ms: null, source: null };
     }
 
     function getActiveNodeIds() {
@@ -373,7 +384,7 @@
           document.getElementById('cfgStatus').textContent =
             `当前：每 ${data.config.intervalMinutes} 分钟自动探测（含 MTR）· 保存 ${data.config.retentionDays} 天后自动清理`;
           document.getElementById('retentionHint').textContent =
-            `保留最近 ${data.config.retentionDays} 天日志（保存时自动清理超期记录），自动探测与手动探测各自独立统计与绘图`;
+            `保留最近 ${data.config.retentionDays} 天日志（保存时自动清理超期记录），自动探测与手动探测各自独立统计与绘图（延迟默认取 MTR 均值）`;
         }
       } catch {}
     }
@@ -422,10 +433,14 @@
       });
     }
 
-    function rttBadge(ms) {
-      if (ms === null || ms === undefined) return '<span class="text-slate-500">无数据</span>';
-      const cls = ms <= GREEN_MAX_MS ? 'text-emerald-400' : ms <= YELLOW_MAX_MS ? 'text-amber-300' : 'text-rose-400';
-      return `<span class="font-mono font-bold ${cls}">${ms} ms</span>`;
+    function latencyBadge(ms, source = '') {
+      if (ms === null || ms === undefined || Number.isNaN(Number(ms))) {
+        return '<span class="text-slate-500">无数据</span>';
+      }
+      const num = Number(ms);
+      const cls = num <= GREEN_MAX_MS ? 'text-emerald-400' : num <= YELLOW_MAX_MS ? 'text-amber-300' : 'text-rose-400';
+      const tag = source ? ` <span class="text-[10px] text-slate-400 font-normal">(${source})</span>` : '';
+      return `<span class="font-mono font-bold ${cls}">${num} ms</span>${tag}`;
     }
 
     function renderMtrBadge(mtrObj) {
@@ -450,14 +465,20 @@
     }
 
     function renderDirBlock(title, dirObj, mtrObj) {
+      const lat = getPrimaryLatencyMs(dirObj, mtrObj);
+
       if (!dirObj || !dirObj.ok) {
         return `
           <div class="p-3 rounded-lg bg-slate-950/80 border border-slate-800 text-xs space-y-2">
-            <div class="text-slate-400 font-medium">${title}</div>
-            <div class="text-slate-500">${dirObj?.error || '未探测'}</div>
+            <div class="flex items-center justify-between">
+              <span class="text-slate-400 font-medium">${title}</span>
+              <div>延迟：${latencyBadge(lat.ms, lat.source)}</div>
+            </div>
+            <div class="text-slate-500">${dirObj?.error || '未测路径'}</div>
             ${renderMtrBadge(mtrObj)}
           </div>`;
       }
+
       const s = dirObj.summary;
       const tagsHtml = (s.highlights || []).map(t =>
         `<span class="px-2 py-0.5 text-[11px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">${t}</span>`
@@ -483,7 +504,7 @@
         <div class="p-3.5 rounded-lg bg-slate-950/90 border border-slate-800 space-y-2.5">
           <div class="flex items-center justify-between">
             <span class="text-xs font-semibold text-slate-300">${title}</span>
-            <div class="text-xs">终点延迟：${rttBadge(s.finalRtt)} <span class="text-slate-500 ml-1">(${s.totalHops} 跳)</span></div>
+            <div class="text-xs">延迟：${latencyBadge(lat.ms, lat.source)} <span class="text-slate-500 ml-1">(${s.totalHops} 跳)</span></div>
           </div>
 
           <div class="flex flex-wrap gap-1.5">${tagsHtml || '<span class="text-[11px] text-slate-500">常规骨干网</span>'}</div>
@@ -529,9 +550,11 @@
         return;
       }
       grid.innerHTML = results.map(item => {
-        const outMs = item.outbound?.ok ? item.outbound.summary?.finalRtt : null;
-        const retMs = item.returnTrace?.ok ? item.returnTrace.summary?.finalRtt : null;
-        const diff = (typeof outMs === 'number' && typeof retMs === 'number' && !item.outbound.summary?.self)
+        const outLat = getPrimaryLatencyMs(item.outbound, item.outboundMtr);
+        const retLat = getPrimaryLatencyMs(item.returnTrace, item.returnMtr);
+        const outMs = outLat.ms;
+        const retMs = retLat.ms;
+        const diff = (typeof outMs === 'number' && typeof retMs === 'number' && !item.outbound?.summary?.self)
           ? Math.abs(outMs - retMs).toFixed(1)
           : null;
 
@@ -547,8 +570,8 @@
               </div>
             </div>
             <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
-              ${renderDirBlock(`去程（${item.probeName || '探针'} → 本节点:443）`, item.outbound, item.outboundMtr)}
-              ${renderDirBlock(`返程（本节点 → ${destIp}:443）`, item.returnTrace, item.returnMtr)}
+              ${renderDirBlock(`去程（${item.probeName || '探针'} → 本节点）`, item.outbound, item.outboundMtr)}
+              ${renderDirBlock(`返程（本节点 → ${destIp}）`, item.returnTrace, item.returnMtr)}
             </div>
           </div>`;
       }).join('');
@@ -641,8 +664,8 @@
 
     function extractMetricValue(item, metric) {
       if (!item) return null;
-      if (metric === 'outbound_rtt') return item.outbound?.ok ? item.outbound.summary?.finalRtt : null;
-      if (metric === 'return_rtt') return item.returnTrace?.ok ? item.returnTrace.summary?.finalRtt : null;
+      if (metric === 'outbound_rtt') return getPrimaryLatencyMs(item.outbound, item.outboundMtr).ms;
+      if (metric === 'return_rtt') return getPrimaryLatencyMs(item.returnTrace, item.returnMtr).ms;
       if (metric === 'outbound_loss') return item.outboundMtr?.ok ? item.outboundMtr.data?.lossPct : null;
       if (metric === 'return_loss') return item.returnMtr?.ok ? item.returnMtr.data?.lossPct : null;
       if (metric === 'outbound_stdev') return item.outboundMtr?.ok ? item.outboundMtr.data?.stdevMs : null;
@@ -740,7 +763,7 @@
       const thead = document.getElementById(theadId);
       const firstCol = sourceType === 'cron' ? '返程目标' : '探针 / 目标';
       const nodeCols = nodeIds.map(nid =>
-        `<th class="py-2 px-2.5 whitespace-nowrap" title="返程(目标→VPS) / 去程(VPS→目标) 及返程丢包率">${nid} 返/去</th>`
+        `<th class="py-2 px-2.5 whitespace-nowrap" title="MTR 均延迟 返程 / 去程 及返程丢包率">${nid} 返/去</th>`
       ).join('');
       thead.innerHTML = `<tr>
         <th class="py-2 px-2.5 whitespace-nowrap">时间</th>
@@ -783,14 +806,12 @@
               lossHtml = '<span class="text-emerald-400 font-semibold">(' + loss + ')</span>';
             }
           }
-          const retRtt = (item.returnTrace && item.returnTrace.summary && item.returnTrace.summary.finalRtt !== undefined)
-            ? item.returnTrace.summary.finalRtt
-            : '-';
-          const outRtt = (item.outbound && item.outbound.summary && item.outbound.summary.finalRtt !== undefined)
-            ? item.outbound.summary.finalRtt
-            : '-';
+          const retLat = getPrimaryLatencyMs(item.returnTrace, item.returnMtr).ms;
+          const outLat = getPrimaryLatencyMs(item.outbound, item.outboundMtr).ms;
+          const retRtt = retLat !== null ? retLat : '-';
+          const outRtt = outLat !== null ? outLat : '-';
           const cellHtml = fmtRttHtml(retRtt) + ' <span class="text-slate-500">/</span> ' + fmtRttHtml(outRtt) + ' ' + lossHtml;
-          const tip = nid + ' | 返程 ' + retRtt + 'ms / 去程 ' + outRtt + 'ms / 返程丢包 ' + loss;
+          const tip = nid + ' | MTR均 返程 ' + retRtt + 'ms / 去程 ' + outRtt + 'ms / 返程丢包 ' + loss;
           return '<td class="py-1.5 px-2.5 font-mono text-slate-200 whitespace-nowrap" title="' + tip + '">' + cellHtml + '</td>';
         }).join('');
         const btns = '<button type="button" onclick="' + onPick + '(' + realIndex + ')" class="text-blue-400 hover:underline cursor-pointer">查看</button>'
@@ -844,8 +865,10 @@
         const probe = r.probeName || '本机';
         const nodes = Array.isArray(r.results) ? r.results.map(x => {
           const nid = (x && x.node && x.node.id) || 'unknown';
-          const outRtt = x && x.outbound && x.outbound.summary ? x.outbound.summary.finalRtt : '-';
-          const retRtt = x && x.returnTrace && x.returnTrace.summary ? x.returnTrace.summary.finalRtt : '-';
+          const outLat = getPrimaryLatencyMs(x?.outbound, x?.outboundMtr).ms;
+          const retLat = getPrimaryLatencyMs(x?.returnTrace, x?.returnMtr).ms;
+          const outRtt = outLat !== null ? outLat : '-';
+          const retRtt = retLat !== null ? retLat : '-';
           const outLoss = (x && x.outboundMtr && x.outboundMtr.ok && x.outboundMtr.data) ? (x.outboundMtr.data.lossPct + '%') : '-';
           const retLoss = (x && x.returnMtr && x.returnMtr.ok && x.returnMtr.data) ? (x.returnMtr.data.lossPct + '%') : '-';
           return `  - ${nid}: 去程=${outRtt}ms(丢${outLoss}) 返程=${retRtt}ms(丢${retLoss})`;
